@@ -68,18 +68,35 @@ st.set_page_config(page_title="LaminaLab", page_icon="◈", layout="wide")
 st.title("LaminaLab")
 st.markdown("Analyze how fiber orientation and stacking sequence affect composite laminate stiffness and ply stresses.")
 
-with st.sidebar:
-    st.header("Analysis setup")
-    material_name = st.selectbox("Material", list(MATERIALS))
+with st.expander("Analysis inputs", expanded=True):
+    material_column, layup_column = st.columns(2)
+    material_name = material_column.selectbox("Material preset", list(MATERIALS))
     base = MATERIALS[material_name]
-    st.caption("Presets use illustrative unidirectional properties. All plies share one material.")
-    layup_name = st.selectbox("Layup", list(LAYUPS))
-    st.caption("Each ply runs from the bottom surface toward the top. Angles are measured from +x to material axis 1.")
+    layup_name = layup_column.selectbox("Stacking sequence", list(LAYUPS))
+    preset_angles = LAYUPS[layup_name]
+    material_column.caption("Illustrative properties for one material shared by all plies.")
+    if preset_angles is not None:
+        sequence = " / ".join(f"{angle:g}°" for angle in preset_angles)
+        layup_column.caption(f"Bottom to top · {len(preset_angles)} plies · {sequence}")
+    else:
+        layup_column.caption("Enter ply angles from the bottom face to the top face.")
+
     with st.form("analysis"):
-        if LAYUPS[layup_name] is None:
-            angle_text = st.text_input("Ply angles (°), comma separated", "0, 45, -45, 90")
-        thickness = st.number_input("Default ply thickness (mm)", 0.001, 100.0, 0.125, format="%.3f")
-        thickness_text = st.text_input("Individual thicknesses (mm)", placeholder="Optional, one per ply")
+        st.markdown("**Ply geometry**")
+        if preset_angles is None:
+            angle_text = st.text_input(
+                "Ply angles (°), comma separated", "0, 45, -45, 90",
+                help="Angles are measured counterclockwise from +x to the ply fiber axis.",
+            )
+        uniform, individual = st.columns(2)
+        thickness = uniform.number_input(
+            "Uniform thickness per ply (mm)", 0.001, 100.0, 0.125, format="%.3f",
+        )
+        thickness_text = individual.text_input(
+            "Individual ply thicknesses (mm)", placeholder="e.g. 0.125, 0.250, 0.125",
+            help="Optional override. Enter one comma-separated thickness per ply, bottom to top.",
+        )
+        individual.caption("Optional override · one value per ply, bottom to top.")
         with st.expander("Material properties"):
             custom = st.checkbox("Use the values below")
             e1 = st.number_input("E₁ (GPa)", value=base.e1 / 1000, min_value=0.001, key=f"{material_name}_e1")
@@ -90,14 +107,20 @@ with st.sidebar:
             for field, label in zip(("xt", "xc", "yt", "yc", "shear"), ("X tension", "X compression", "Y tension", "Y compression", "Shear")):
                 strengths[field] = st.number_input(f"{label} (MPa)", min_value=0.001, value=float(getattr(base, field)), key=f"{material_name}_{field}")
         st.markdown("**Load resultants**")
+        st.caption("Use zero for unloaded components. Negative normal forces represent compression.")
         loads = []
-        for start in (0, 3):
+        for start, heading, units in (
+            (0, "Membrane forces per unit width", "N/mm"),
+            (3, "Bending and twisting moments per unit width", "N"),
+        ):
+            st.caption(heading)
             for offset, column in enumerate(st.columns(3)):
                 i = start + offset
-                units = "N/mm" if start == 0 else "N"
-                loads.append(column.number_input(f"{LOADS[i]} ({units})", value=100.0 if i == 0 else 0.0, format="%.3f"))
-        submitted = st.form_submit_button("Calculate laminate", type="primary", width="stretch")
-    st.caption("Select Calculate laminate to apply your inputs.")
+                loads.append(column.number_input(
+                    f"{LOADS[i]} ({units})", value=100.0 if i == 0 else 0.0, format="%.3f",
+                ))
+        submitted = st.form_submit_button("Calculate laminate", type="primary")
+    st.caption("Results below reflect the last calculation.")
 
 if submitted or "analysis_result" not in st.session_state:
     try:
@@ -107,6 +130,10 @@ if submitted or "analysis_result" not in st.session_state:
         if len(angles) > 64:
             raise ValueError("Use at most 64 plies.")
         thicknesses = parse_stack(thickness_text) if thickness_text.strip() else [thickness] * len(angles)
+        if len(thicknesses) != len(angles):
+            raise ValueError(
+                f"Enter {len(angles)} individual thickness values, or clear that field to use uniform thickness."
+            )
         material = replace(base, e1=e1*1000, e2=e2*1000, g12=g12*1000, nu12=nu, **strengths) if custom else base
         solved = analyze(material, angles, thicknesses, loads)
         st.session_state.analysis_result = solved, {
@@ -122,7 +149,9 @@ if submitted or "analysis_result" not in st.session_state:
 result, case = st.session_state.analysis_result
 critical = result["critical"]
 ratio = critical["Utilization"]
-st.caption(f"Calculated case · {case['material']} · {case['layup']} · {len(result['angles'])} plies")
+ply_count = len(result["angles"])
+ply_label = "ply" if ply_count == 1 else "plies"
+st.caption(f"Calculated case · {case['material']} · {case['layup']} · {ply_count} {ply_label}")
 for column, label, value in zip(
     st.columns(4),
     ("Thickness", "Effective Eₓ", "Peak utilization", "First-ply load factor"),
